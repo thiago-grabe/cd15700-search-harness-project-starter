@@ -2,6 +2,7 @@
 session shaped like OpenCode 2.0.26's `opencode session export`, and
 compute_metrics on hand-built results. No agent run, no API calls."""
 
+import json
 import sys
 from pathlib import Path
 
@@ -9,6 +10,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
+import breakdown
+import judge
 import run_test_questions as rtq
 
 SCENARIO = {
@@ -223,3 +226,124 @@ def test_a_crashed_run_is_scored_as_a_failure():
     metrics = rtq.compute_metrics([row])
     assert metrics["passed"] == 0
     assert "timed out" in row["error"]
+
+
+# --- per-search-type breakdown and judge ------------------------------------
+
+
+def timed_tool(name, ran, completed, status="completed"):
+    item = tool(name, status=status)
+    item["time"] = {"created": ran, "ran": ran, "completed": completed}
+    return item
+
+
+def test_breakdown_splits_step_cost_and_sums_tool_time():
+    exported = {
+        "messages": [
+            {
+                "type": "assistant",
+                "cost": 0.01,
+                "content": [timed_tool("execute", 0, 10)],
+            },
+            {
+                "type": "assistant",
+                "cost": 0.04,
+                "content": [
+                    timed_tool("codebase-search_search_code", 0, 500),
+                    timed_tool("git-history-search_blame_line", 0, 250, status="error"),
+                ],
+            },
+            {
+                "type": "assistant",
+                "cost": 0.02,
+                "content": [timed_tool("answer-gate_submit_answer", 0, 30)],
+            },
+            {"type": "assistant", "cost": 0.005, "content": [{"type": "text"}]},
+        ]
+    }
+    rows = breakdown.search_type_breakdown([exported])
+    assert list(rows) == [
+        "codebase",
+        "git_history",
+        "answer gate",
+        "opencode tools",
+        "final reply",
+    ]
+    assert rows["codebase"] == {
+        "calls": 1,
+        "errors": 0,
+        "tool_time_s": 0.5,
+        "step_cost_usd": pytest.approx(0.02),
+    }
+    assert rows["git_history"]["errors"] == 1
+    assert rows["git_history"]["step_cost_usd"] == pytest.approx(0.02)
+    assert rows["opencode tools"]["calls"] == 1
+    assert rows["final reply"]["step_cost_usd"] == pytest.approx(0.005)
+
+
+class FakeCompletions:
+    def __init__(self, content):
+        self.content = content
+        self.calls = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        message = type("M", (), {"content": self.content})
+        choice = type("C", (), {"message": message})
+        return type("R", (), {"choices": [choice]})
+
+
+def fake_client(content):
+    completions = FakeCompletions(content)
+    chat = type("Chat", (), {"completions": completions})
+    return type("Client", (), {"chat": chat})(), completions
+
+
+def test_judge_returns_the_models_verdict_and_sends_the_reference():
+    client, completions = fake_client(
+        '{"verdict": "correct", "reason": "Same reason."}'
+    )
+    grade = judge.judge_answer(
+        question="Why 3?",
+        expected_answer="Because of X.",
+        answer="Because of X.",
+        confidence="high",
+        client=client,
+    )
+    assert grade == {"verdict": "correct", "reason": "Same reason."}
+    prompt = completions.calls[0]["messages"][1]["content"]
+    assert "Because of X." in prompt and "Confidence: high" in prompt
+
+
+@pytest.mark.parametrize("content", ["not json", '{"verdict": "maybe", "reason": ""}'])
+def test_judge_reports_an_unusable_reply_as_an_error(content):
+    client, _ = fake_client(content)
+    grade = judge.judge_answer("Q", "ref", "ans", "high", client=client)
+    assert grade["verdict"] == "error"
+
+
+def test_graded_answers_are_counted_but_do_not_change_pass_fail():
+    rows = [
+        result_row("no", "no", judge={"verdict": "correct", "reason": ""}),
+        result_row("no", "no", judge={"verdict": "incorrect", "reason": ""}),
+        result_row("no", "no", judge={"verdict": "error", "reason": "timeout"}),
+        result_row("yes", None, passed=False, judge=None),
+    ]
+    metrics = rtq.compute_metrics(rows)
+    assert metrics["passed"] == 3
+    assert metrics["answers_graded"] == 2
+    assert metrics["answers_graded_correct"] == 1
+
+
+def test_rescore_rebuilds_results_from_saved_sessions(tmp_path, monkeypatch):
+    saved = session(
+        tool("codebase-search_search_code", pattern="x"),
+        tool("git-history-search_search_commits", query="x"),
+        submit("high", "codebase", "git_history"),
+    )
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps({"results": [{"id": "QX", "session": saved}]}))
+    monkeypatch.setattr(rtq, "run_and_export", lambda q: pytest.fail("ran the agent"))
+    [result] = rtq.rescore(path, [SCENARIO])
+    assert result["actual_types"] == ["codebase", "git_history"]
+    assert result["final_answer"] == "..."
