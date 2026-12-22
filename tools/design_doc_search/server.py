@@ -11,14 +11,18 @@ from tools.design_doc_search import core
 from tools.shared.logging_setup import get_logger
 from tools.shared.sandbox import ensure_inside_sample_repo
 
-# TODO 1.9: Create the FastMCP server instance
-# Give it a name and, ideally `instructions` describing what it's for
-# https://gofastmcp.com/servers/server
-# TODO: Set up logging using the shared helper in tools/shared/logging_setup.py
+mcp = FastMCP(
+    name="design-doc-search",
+    instructions=(
+        "Semantic search over the team's internal design documents for the "
+        "repository under investigation, to find where a decision and its "
+        "rationale were written down."
+    ),
+)
+logger = get_logger("design-doc-search")
 
 
-# TODO: Register search_docs as an MCP tool
-# https://gofastmcp.com/servers/tools#the-tool-decorator
+@mcp.tool
 def search_docs(
     sub_question: str,
     rationale: str,
@@ -26,15 +30,49 @@ def search_docs(
     docs_dir: str = "starter_bundle/sample_repo/docs/design",
     max_results: int = 5,
 ) -> dict[str, Any]:
-    # TODO: Write the docstring for the tool's description.
-    # https://gofastmcp.com/servers/tools#docstring-descriptions
+    """Search the team's internal design documents by meaning, to find
+    whether a decision was written down and what reason the document
+    gives. The docs are split into sections, embedded with OpenAI
+    embeddings and searched by similarity, so phrase the query as the
+    question or topic in plain words rather than as an identifier.
 
-    # TODO: Add logging
+    Returns `hits`, nearest first, each with `file_name`, `heading`,
+    `text` and `distance` (cosine distance, 0 = identical meaning). It
+    always returns the nearest sections, even when none of them is about
+    your query: read each hit's text before treating it as evidence, and
+    treat "no section addresses this" as a finding.
+
+    Args:
+        sub_question: The specific sub-question this call is trying to
+            answer (not the user's overall question verbatim).
+        rationale: Why this tool is the right way to answer that
+            sub-question, given what is already known from prior searches.
+        query: What to look for, in natural language, e.g. "why the
+            upload size limit was chosen".
+        docs_dir: Directory of markdown design docs, inside
+            starter_bundle/sample_repo. Leave the default.
+        max_results: Number of sections to return.
+    """
+    logger.info(
+        "search_docs sub_question=%r rationale=%r query=%r docs_dir=%r",
+        sub_question,
+        rationale,
+        query,
+        docs_dir,
+    )
     # Refuse anything outside starter_bundle/sample_repo/ (see tools/shared/sandbox.py).
     ensure_inside_sample_repo(docs_dir)
-    # TODO: run the search
-    # TODO: add logging
-    # TODO: return the results
+    try:
+        hits = core.search_docs(query=query, docs_dir=docs_dir, max_results=max_results)
+    except Exception as e:
+        logger.warning("search_docs failed: %s", e)
+        raise
+    logger.info(
+        "search_docs returned %d hit(s): %s",
+        len(hits),
+        [(h["file_name"], h["heading"], h["distance"]) for h in hits],
+    )
+    return {"query": query, "hit_count": len(hits), "hits": hits}
 
 
 def main() -> None:

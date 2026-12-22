@@ -12,35 +12,36 @@ from typing import Any
 import httpx
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
+TIMEOUT_S = 10.0
 
 
-# TODO 1.10: Implement search_web to call the local web-search API's /search
-# endpoint and return its ranked results.
+def _get(base_url: str, endpoint: str, params: dict[str, Any]) -> Any:
+    """GET one endpoint of the web-search API and return its JSON body.
+
+    An unreachable API raises RuntimeError saying how to start it. Any
+    non-2xx response raises httpx.HTTPStatusError, so an error page is
+    never mistaken for a result."""
+    try:
+        response = httpx.get(f"{base_url}{endpoint}", params=params, timeout=TIMEOUT_S)
+    except (httpx.ConnectError, httpx.TimeoutException) as e:
+        raise RuntimeError(
+            f"Could not reach the web search API at {base_url} ({e}). Start "
+            "it from the repo root and leave it running: python3 -m web_api.server"
+        ) from e
+    response.raise_for_status()
+    return response.json()
+
+
 def search_web(
     query: str, max_results: int = 5, base_url: str = DEFAULT_BASE_URL
 ) -> list[dict[str, Any]]:
     """Keyword-search the local web-search API for `query`, returning
     its ranked results (title, snippet, score, source_file per hit)."""
-    # TODO: Call httpx.get() against f"{base_url}/search", passing `q`
-    # and `max_results` as query parameters.
-    # Wrap the call in a try/except for httpx.ConnectError, raising a
-    # clear RuntimeError telling the caller the API isn't reachable and
-    # how to start it.
-    # Hint: https://www.python-httpx.org/quickstart/#passing-parameters-in-urls
-    # TODO: Raise for a non-2xx response (a bad request, a server error)
-    # rather than silently returning whatever came back.
-    # Hint: https://www.python-httpx.org/quickstart/#exceptions
-    # TODO: Parse the JSON response and return its `results` list.
+    body = _get(base_url, "/search", {"q": query, "max_results": max_results})
+    return body["results"]
 
 
-# TODO 1.11: Implement fetch_page to call the local web-search API's /pages
-# endpoint and return the full page it gives back.
 def fetch_page(source_file: str, base_url: str = DEFAULT_BASE_URL) -> dict[str, Any]:
     """Read one page from the local web-search API in full, returning
     its title and complete extracted text rather than a snippet."""
-    # TODO: Call httpx.get() against f"{base_url}/pages", passing
-    # `source_file` as a query parameter, with the same
-    # ConnectError-to-RuntimeError handling as search_web above.
-    # TODO: Raise for a non-2xx response (e.g. 404 if source_file
-    # doesn't exist)
-    # TODO: Parse and return the JSON response.
+    return _get(base_url, "/pages", {"source_file": source_file})

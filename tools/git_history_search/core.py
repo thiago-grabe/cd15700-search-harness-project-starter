@@ -5,10 +5,13 @@ a specific line. Shells out to `git` directly."""
 from __future__ import annotations
 
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 _FIELD_SEP = "\x1f"  # unit separator
+_RECORD_SEP = "\x1e"  # record separator: a commit message spans several lines
+_UNCOMMITTED = "0" * 40  # what git blame reports for a line not committed yet
 
 
 def _run_git(args: list[str], cwd: Path) -> str:
@@ -22,11 +25,6 @@ def _run_git(args: list[str], cwd: Path) -> str:
     return result.stdout
 
 
-# TODO 1.4: Implement search_commits using git's pickaxe search (`git log
-# -S<query>`) to find commits whose diff introduced or removed an exact
-# occurrence of `query`. Return each matching commit's hash, date, author,
-# and subject line.
-# Hint: https://git-scm.com/book/en/v2/Git-Tools-Searching
 def search_commits(
     query: str,
     path: str = ".",
@@ -40,23 +38,49 @@ def search_commits(
     Example: query="MAX_FIELD_LENGTH" runs the equivalent of
     `git log -S"MAX_FIELD_LENGTH"`, finding the commit that introduced
     that name.
+
+    Each commit also carries its full `message` (subject + body): the
+    reason for a change is usually in the body, and blame_line only
+    reaches the last commit to touch a line, not the one that added it.
     """
     root = Path(path).resolve()
     if not root.exists():
         raise FileNotFoundError(f"path does not exist: {path}")
+    if not query:
+        raise ValueError("query must be a non-empty string")
+    if max_results < 1:
+        raise ValueError(f"max_results must be at least 1, got {max_results}")
 
-    # TODO: Use _run_git to run the git log command: pickaxe search for
-    # `query` (-S<query>), with --format set so each commit prints as one
-    # line of hash, date, author, and subject, joined by _FIELD_SEP
-    # instead of a space or comma (a commit's author name or subject can
-    # contain either, which would break a naive split() later).
-    # Hint: build the --format string from git's pretty-format
-    # placeholders (%H, %ad, %an, %s), each one separated by _FIELD_SEP:
-    # https://git-scm.com/docs/git-log#Documentation/git-log.txt-formatformat-string
+    fields = _FIELD_SEP.join(["%H", "%ad", "%an", "%s", "%B"])
+    output = _run_git(
+        [
+            "log",
+            f"-S{query}",
+            f"--max-count={max_results}",
+            "--date=iso-strict",
+            f"--format={fields}{_RECORD_SEP}",
+            # Only history under `path`, when it's a subdirectory.
+            "--",
+            ".",
+        ],
+        cwd=root,
+    )
 
-    # TODO: Parse each output line into a commit dict and collect them.
     commits: list[dict[str, Any]] = []
-    commits.append({"commit": ..., "date": ..., "author": ..., "subject": ...})
+    for record in output.split(_RECORD_SEP):
+        record = record.strip("\n")
+        if not record:
+            continue
+        commit, date, author, subject, message = record.split(_FIELD_SEP, 4)
+        commits.append(
+            {
+                "commit": commit,
+                "date": date,
+                "author": author,
+                "subject": subject,
+                "message": message.strip(),
+            }
+        )
     return commits
 
 
@@ -68,9 +92,14 @@ def get_commit_message(commit_hash: str, path: str = ".") -> str:
     return _run_git(["log", "-1", "--format=%B", commit_hash], cwd=root).strip()
 
 
-# TODO 1.5: Implement blame_line using `git blame` to find which commit last
-# modified a specific line of a file. Return that commit's hash and full
-# message.
+def _iso_time(epoch: str, tz: str) -> str:
+    """Porcelain's author-time (epoch seconds) and author-tz (+hhmm) as an
+    ISO 8601 timestamp in the author's own offset."""
+    sign = -1 if tz.startswith("-") else 1
+    offset = timedelta(hours=int(tz[1:3]), minutes=int(tz[3:5])) * sign
+    return datetime.fromtimestamp(int(epoch), timezone(offset)).isoformat()
+
+
 def blame_line(file_path: str, line_number: int, path: str = ".") -> dict[str, Any]:
     """Find which commit last modified a specific line (git blame), and
     return that commit's metadata plus its full message."""
@@ -78,34 +107,55 @@ def blame_line(file_path: str, line_number: int, path: str = ".") -> dict[str, A
     target = root / file_path
     if not target.exists():
         raise FileNotFoundError(f"file does not exist: {file_path}")
+    if line_number < 1:
+        raise ValueError(f"line_number must be 1 or more, got {line_number}")
 
-    # TODO: Use _run_git to run git blame on just this one line
-    # (-L start,end) with the porcelain format.
-    # Hint: https://git-scm.com/docs/git-blame#_the_porcelain_format
-    # Note: an invalid line_number (e.g. past the end of the file) makes
-    # git blame fail with a nonzero exit code, which _run_git's
-    # check=True turns into a subprocess.CalledProcessError. Catch that
-    # here and raise a ValueError instead, so callers get a clear message
-    # about what was wrong with line_number rather than a raw
-    # subprocess error.
-    # TODO: Split the porcelain output into lines for parsing below.
-    # Hint: the output already comes with one piece of metadata per
-    # line, separated by newlines.
-    # TODO: The first line of porcelain output starts with the commit
-    # hash; pull it out. Then scan the remaining lines for the
-    # "author ", "author-time ", and "summary " metadata lines and take
-    # the text after the first space on each.
-    # TODO: The porcelain summary is just the commit's subject line;
-    # fetch the full message (subject + body) with get_commit_message.
+    try:
+        output = _run_git(
+            [
+                "blame",
+                "--porcelain",
+                "-L",
+                f"{line_number},{line_number}",
+                "--",
+                file_path,
+            ],
+            cwd=root,
+        )
+    except subprocess.CalledProcessError as e:
+        raise ValueError(
+            f"git blame couldn't read line {line_number} of {file_path}: "
+            f"{e.stderr.strip()}"
+        ) from e
 
-    # TODO: Return the commit's metadata and message, plus the file/line
-    # it was found at.
+    lines = output.splitlines()
+    commit = lines[0].split()[0]
+    headers: dict[str, str] = {}
+    line_text = ""
+    for line in lines[1:]:
+        if line.startswith("\t"):
+            line_text = line[1:]  # the blamed line itself
+        else:
+            key, _, value = line.partition(" ")
+            headers.setdefault(key, value)
+
+    summary = headers.get("summary", "")
+    if commit == _UNCOMMITTED:
+        message = summary
+    else:
+        message = get_commit_message(commit, path=str(root))
+
+    author_time = headers.get("author-time", "")
+    if author_time:
+        author_time = _iso_time(author_time, headers.get("author-tz", "+0000"))
+
     return {
-        "commit": ...,
-        "author": ...,
-        "author_time": ...,
-        "summary": ...,
-        "message": ...,
-        "file_path": ...,
-        "line_number": ...,
+        "commit": commit,
+        "author": headers.get("author", ""),
+        "author_time": author_time,
+        "summary": summary,
+        "message": message,
+        "file_path": file_path,
+        "line_number": line_number,
+        "line_text": line_text,
     }
