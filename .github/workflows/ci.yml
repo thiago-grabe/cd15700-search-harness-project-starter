@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dependencies
+        run: python -m pip install -e ".[dev]"
+
+      # The excluded files come with the starter and are kept as shipped.
+      - name: Lint
+        run: |
+          ruff check . --extend-exclude tests/test_answer_gate.py
+          ruff format --check . --extend-exclude tests/test_sandbox.py,web_api/server.py
+
+      # The design-doc tests call OpenAI's embeddings API, so they need a key
+      # and run locally; everything else runs offline.
+      - name: Tests
+        run: python -m pytest --ignore=tests/test_design_doc_search.py
