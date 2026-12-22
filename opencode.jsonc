@@ -28,14 +28,35 @@
   // evaluation, and fill in section 3 of RESULTS.md. Then set them back.
   "mcp": {
     "servers": {
-      // TODO 1.13: Register the four search servers, so the agent can call
-      // them. Each is a "local" server that OpenCode starts with a command:
-      // python3 -m tools.<tool_folder>.server
-      // Set "codemode": false on each, so the model sees every tool's full
-      // docstring instead of just its first line.
+      // The four search servers and the answer gate, started from the repo
+      // root with this terminal's python3. "codemode": false exposes each
+      // tool directly, so the model sees its full docstring.
       // https://opencode.ai/v2/docs/mcp-servers
-
-      // TODO 3.4: Register the answer-gate server the same way.
+      "codebase-search": {
+        "type": "local",
+        "command": ["python3", "-m", "tools.codebase_search.server"],
+        "codemode": false
+      },
+      "git-history-search": {
+        "type": "local",
+        "command": ["python3", "-m", "tools.git_history_search.server"],
+        "codemode": false
+      },
+      "design-doc-search": {
+        "type": "local",
+        "command": ["python3", "-m", "tools.design_doc_search.server"],
+        "codemode": false
+      },
+      "web-search": {
+        "type": "local",
+        "command": ["python3", "-m", "tools.web_search.server"],
+        "codemode": false
+      },
+      "answer-gate": {
+        "type": "local",
+        "command": ["python3", "-m", "tools.answer_gate.server"],
+        "codemode": false
+      }
     }
   },
   // TODO 2.2: Set onboarding-agent as the default agent, so OpenCode uses
