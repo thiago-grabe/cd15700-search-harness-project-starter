@@ -6,11 +6,14 @@ it cost.
 
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
+from breakdown import print_breakdown, search_type_breakdown
 from helpers import (
     ANSWER_GATE_TOOL,
     REPO_ROOT,
@@ -23,6 +26,7 @@ from helpers import (
     tool_calls_in_session,
     tool_source_type,
 )
+from judge import judge_answer
 
 from tools.answer_gate.core import MIN_DISTINCT_SOURCES_FOR_CONFIDENT_ANSWER
 
@@ -57,8 +61,9 @@ def total_tokens(tokens: Any) -> int:
     return sum(int(tokens.get(key) or 0) for key in ("input", "output", "reasoning"))
 
 
-def check_scenario(scenario: dict[str, Any]) -> dict[str, Any]:
-    session = run_and_export(scenario["question"])
+def check_scenario(scenario: dict[str, Any], export=None) -> dict[str, Any]:
+    # `export` replaces run_and_export when re-scoring a saved session.
+    session = (export or run_and_export)(scenario["question"])
     tool_calls = tool_calls_in_session(session)
 
     # Source types the agent actually got evidence from. A search call that
@@ -120,6 +125,8 @@ def check_scenario(scenario: dict[str, Any]) -> dict[str, Any]:
         "escalate_match": actual_escalate == scenario["escalate"],
         "cited_types": cited_types,
         "unretrieved_citations": unretrieved_citations,
+        "final_answer": final_input.get("answer"),
+        "escalation_reason": final_input.get("escalation_reason"),
         "session": session,
     }
 
@@ -148,6 +155,8 @@ def failed_scenario(scenario: dict[str, Any], error: Exception) -> dict[str, Any
         "escalate_match": False,
         "cited_types": [],
         "unretrieved_citations": [],
+        "final_answer": None,
+        "escalation_reason": None,
         "error": f"{type(error).__name__}: {error}",
         "session": None,
     }
@@ -175,6 +184,8 @@ def compute_metrics(results: list[dict[str, Any]]) -> dict[str, Any]:
         r["submit_answer_rejections"] for r in results if r["submitted_answer"]
     )
     unretrieved = sum(1 for r in results if r["unretrieved_citations"])
+    graded = [r["judge"]["verdict"] for r in results if r.get("judge")]
+    graded = [v for v in graded if v != "error"]
 
     total_cost = sum(r["cost_usd"] for r in results)
     total_tokens_used = sum(total_tokens(r["tokens"]) for r in results)
@@ -210,29 +221,85 @@ def compute_metrics(results: list[dict[str, Any]]) -> dict[str, Any]:
             "missed_escalations": fn,
         },
         "scenarios_citing_unretrieved_sources": unretrieved,
+        "answers_graded": len(graded),
+        "answers_graded_correct": graded.count("correct"),
     }
 
 
+def grade(result: dict[str, Any], scenario: dict[str, Any]) -> dict[str, Any] | None:
+    """The judge's verdict on a scenario's accepted answer, or None when
+    there is no accepted answer to grade."""
+    if not result["submitted_answer"]:
+        return None
+    return judge_answer(
+        question=scenario["question"],
+        expected_answer=scenario["expected_answer"],
+        answer=result["final_answer"] or "",
+        confidence="low" if result["actual_escalate"] == "yes" else "high",
+        escalation_reason=result["escalation_reason"],
+    )
+
+
+def rescore(path: Path, scenarios: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Score a saved run again from its exported sessions, without running
+    the agent: useful after changing the scoring or adding the judge."""
+    saved = {r["id"]: r for r in json.loads(path.read_text())["results"]}
+    results = []
+    for scenario in scenarios:
+        session = (saved.get(scenario["id"]) or {}).get("session")
+        if session is None:
+            results.append(
+                failed_scenario(scenario, RuntimeError("no session in saved run"))
+            )
+            continue
+        results.append(check_scenario(scenario, export=lambda _q, s=session: s))
+    return results
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--no-judge",
+        action="store_true",
+        help="don't grade the answers against expected_answer",
+    )
+    parser.add_argument(
+        "--rescore",
+        type=Path,
+        metavar="RUN_JSON",
+        help="score a saved run from .logs/test_runs/ again instead of running the agent",
+    )
+    args = parser.parse_args()
+
     if not TEST_QUESTIONS.exists():
         raise SystemExit(f"{TEST_QUESTIONS} not found.")
 
     scenarios = json.loads(TEST_QUESTIONS.read_text())
 
     print("=" * 70)
-    print(f"Running {len(scenarios)} test scenario(s) against onboarding-agent")
+    if args.rescore:
+        print(f"Re-scoring {args.rescore} against {len(scenarios)} test scenario(s)")
+    else:
+        print(f"Running {len(scenarios)} test scenario(s) against onboarding-agent")
     print("=" * 70)
 
-    results = []
-    for scenario in scenarios:
-        print(f"\nRunning {scenario['id']}...")
-        try:
-            results.append(check_scenario(scenario))
-        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
-            # Score it as a failure and keep going: the other questions'
-            # runs have already been paid for.
-            print(f"  run failed: {e}")
-            results.append(failed_scenario(scenario, e))
+    if args.rescore:
+        results = rescore(args.rescore, scenarios)
+    else:
+        results = []
+        for scenario in scenarios:
+            print(f"\nRunning {scenario['id']}...")
+            try:
+                results.append(check_scenario(scenario))
+            except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+                # Score it as a failure and keep going: the other questions'
+                # runs have already been paid for.
+                print(f"  run failed: {e}")
+                results.append(failed_scenario(scenario, e))
+
+    if not args.no_judge:
+        for result, scenario in zip(results, scenarios):
+            result["judge"] = grade(result, scenario)
 
     print("\n" + "=" * 70)
     print("SUMMARY")
@@ -246,12 +313,25 @@ def main() -> None:
             )
         if r.get("error"):
             print(f"  error: {r['error']}")
+        if r.get("judge"):
+            print(
+                f"  answer vs expected: {r['judge']['verdict']} ({r['judge']['reason']})"
+            )
 
     metrics = compute_metrics(results)
     print_metrics(metrics)
     print(
         "answers citing a source type they never retrieved: "
         f"{metrics['scenarios_citing_unretrieved_sources']}"
+    )
+    if not args.no_judge:
+        print(
+            "answers graded correct against expected_answer: "
+            f"{metrics['answers_graded_correct']}/{metrics['answers_graded']} "
+            "(informational, not part of pass/fail)"
+        )
+    print_breakdown(
+        search_type_breakdown([r["session"] for r in results if r.get("session")])
     )
 
     out_path = save_results(results, metrics)
