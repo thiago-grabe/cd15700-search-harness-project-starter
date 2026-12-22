@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from fastmcp import FastMCP
 
+from tools.shared.budget import charge_search
 from tools.shared.logging_setup import get_logger
 from tools.web_search import core
 from tools.web_search.sanitize import strip_injections
@@ -95,6 +96,7 @@ def search_web(
         query,
     )
     _ensure_local_api(base_url)
+    charge_search("search_web")
     try:
         results = core.search_web(
             query=query, max_results=max_results, base_url=base_url
@@ -153,6 +155,7 @@ def fetch_page(
         source_file,
     )
     _ensure_local_api(base_url)
+    charge_search("fetch_page")
     try:
         page = core.fetch_page(source_file=source_file, base_url=base_url)
     except Exception as e:

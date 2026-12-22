@@ -8,6 +8,7 @@ from typing import Any
 from fastmcp import FastMCP
 
 from tools.git_history_search import core
+from tools.shared.budget import charge_search
 from tools.shared.logging_setup import get_logger
 from tools.shared.sandbox import ensure_inside_sample_repo
 
@@ -64,6 +65,7 @@ def search_commits(
     )
     # Refuse anything outside starter_bundle/sample_repo/ (see tools/shared/sandbox.py).
     ensure_inside_sample_repo(path)
+    charge_search("search_commits")
     try:
         commits = core.search_commits(query=query, path=path, max_results=max_results)
     except Exception as e:
@@ -112,6 +114,7 @@ def blame_line(
     # Refuse anything outside starter_bundle/sample_repo/ (see tools/shared/sandbox.py).
     ensure_inside_sample_repo(path)
     ensure_inside_sample_repo(str(Path(path) / file_path), must_exist=False)
+    charge_search("blame_line")
     try:
         result = core.blame_line(
             file_path=file_path, line_number=line_number, path=path
