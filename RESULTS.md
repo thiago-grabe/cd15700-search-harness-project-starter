@@ -153,3 +153,5 @@ The baseline's Q1 trace, which only has `codebase-search` calls:
 - The gate counts distinct source types as a proxy for independence. A code comment and a commit message written by the same team for the same change aren't fully independent.
 - A source's `contradicts` flag is the agent's own judgment. The gate enforces it but can't verify it.
 - Q2 is the expensive question: 21 tool calls, $0.24 and 169 s, because searching for a reason that doesn't exist has no natural stopping point. A cap on tool calls would bound it.
+
+**More.** `EXPERIMENTS.md` has the work beyond the rubric: answer grading against `expected_answer`, cost per search type, three repeat runs, the prompt-injection defense, and a search budget.

@@ -7,6 +7,7 @@ from typing import Any
 from fastmcp import FastMCP
 
 from tools.codebase_search import core
+from tools.shared.budget import charge_search
 from tools.shared.logging_setup import get_logger
 from tools.shared.sandbox import ensure_inside_sample_repo
 
@@ -71,6 +72,7 @@ def search_code(
     )
     # Refuse anything outside starter_bundle/sample_repo/ (see tools/shared/sandbox.py).
     ensure_inside_sample_repo(path)
+    charge_search("search_code")
     try:
         matches = core.search_code(
             pattern=pattern,
@@ -135,6 +137,7 @@ def query_code(
     )
     # Refuse anything outside starter_bundle/sample_repo/ (see tools/shared/sandbox.py).
     ensure_inside_sample_repo(path)
+    charge_search("query_code")
     try:
         matches = core.query_code(query=query, path=path, max_results=max_results)
     except Exception as e:

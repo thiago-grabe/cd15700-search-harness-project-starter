@@ -8,6 +8,7 @@ from typing import Any
 from fastmcp import FastMCP
 
 from tools.design_doc_search import core
+from tools.shared.budget import charge_search
 from tools.shared.logging_setup import get_logger
 from tools.shared.sandbox import ensure_inside_sample_repo
 
@@ -62,6 +63,7 @@ def search_docs(
     )
     # Refuse anything outside starter_bundle/sample_repo/ (see tools/shared/sandbox.py).
     ensure_inside_sample_repo(docs_dir)
+    charge_search("search_docs")
     try:
         hits = core.search_docs(query=query, docs_dir=docs_dir, max_results=max_results)
     except Exception as e:
