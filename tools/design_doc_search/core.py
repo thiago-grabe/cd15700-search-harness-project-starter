@@ -5,6 +5,7 @@ OpenAIEmbeddingFunction), index in Chroma, and search via cosine similarity.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from functools import cache, lru_cache
 from pathlib import Path
@@ -102,11 +103,23 @@ def _build_collection(resolved_docs_dir: str) -> Collection:
     if not all_chunks:
         raise RuntimeError(f"no .md files found under {resolved_docs_dir}")
 
-    # TODO 1.7: Get or create a Chroma collection for this docs_dir, with the
-    # OpenAI embedding function attached.
-    # https://docs.trychroma.com/docs/embeddings/openai
-    # TODO: Add the chunks (ids, documents, metadatas) to the collection
-    # https://docs.trychroma.com/docs/collections/add-data
+    # One collection per docs directory. Chroma names allow only
+    # [a-zA-Z0-9._-], so the directory goes in as a short hash.
+    digest = hashlib.sha1(resolved_docs_dir.encode()).hexdigest()[:12]
+    collection = _get_chroma_client().get_or_create_collection(
+        name=f"design-docs-{digest}",
+        embedding_function=_get_embedding_function(),
+        # OpenAI embeddings are unit length, so cosine and L2 rank the same;
+        # cosine distance (1 - similarity) is the easier one to read.
+        configuration={"hnsw": {"space": "cosine"}},
+    )
+    collection.upsert(
+        ids=[c["chunk_id"] for c in all_chunks],
+        documents=[c["text"] for c in all_chunks],
+        metadatas=[
+            {"file_name": c["file_name"], "heading": c["heading"]} for c in all_chunks
+        ],
+    )
     return collection
 
 
@@ -117,31 +130,42 @@ def _get_collection(docs_dir: str) -> Collection:
     return _build_collection(str(root))
 
 
-# TODO 1.8: Implement search_docs as a RAG pipeline over the markdown design
-# docs under `docs_dir`: chunk each file, embed the
-# chunks with OpenAI embeddings, index them in Chroma, embed the query
-# the same way, and return the top `max_results` most similar chunks with
-# their source file, heading, text, and similarity distance.
 def search_docs(
     query: str, docs_dir: str, max_results: int = 5
 ) -> list[dict[str, Any]]:
     """Semantically search the design docs under `docs_dir` for `query`,
-    building (and caching) the index on first use."""
-    # TODO: Get (or build) the cached collection for this docs_dir
+    building (and caching) the index on first use.
 
-    # TODO: Run the similarity query against the collection
-    # https://docs.trychroma.com/docs/querying-collections/query-and-get
+    Returns the `max_results` nearest chunks, nearest first. There is no
+    relevance cutoff: the nearest chunks come back even when none of them
+    is about the query, so `distance` (cosine, 0 = identical) and the text
+    itself are what tell you whether a hit is on topic."""
+    if not query.strip():
+        raise ValueError("query must be a non-empty string")
+    if max_results < 1:
+        raise ValueError(f"max_results must be at least 1, got {max_results}")
 
-    # TODO: Build one hit dict per result: chunk_id, file_name, heading,
-    # text, and distance
-    hits: list[dict[str, Any]] = []
-    hits.append(
-        {
-            "chunk_id": ...,
-            "file_name": ...,
-            "heading": ...,
-            "text": ...,
-            "distance": ...,
-        }
+    collection = _get_collection(docs_dir)
+    result = collection.query(
+        query_texts=[query],
+        n_results=min(max_results, collection.count()),
+        include=["documents", "metadatas", "distances"],
     )
+
+    hits: list[dict[str, Any]] = []
+    for chunk_id, text, metadata, distance in zip(
+        result["ids"][0],
+        result["documents"][0],
+        result["metadatas"][0],
+        result["distances"][0],
+    ):
+        hits.append(
+            {
+                "chunk_id": chunk_id,
+                "file_name": metadata["file_name"],
+                "heading": metadata["heading"],
+                "text": text,
+                "distance": round(float(distance), 4),
+            }
+        )
     return hits
