@@ -21,7 +21,18 @@
     { "action": "webfetch", "resource": "*", "effect": "deny" },
     { "action": "websearch", "resource": "*", "effect": "deny" },
     { "action": "read", "resource": "*", "effect": "deny" },
-    { "action": "browser", "resource": "*", "effect": "deny" }
+    { "action": "browser", "resource": "*", "effect": "deny" },
+    // OpenCode's own tools, except Code Mode's execute and the MCP resource
+    // list. skill would load every skill on the machine into each request
+    // (~26k characters on the machine this was built on); question would
+    // stall a non-interactive run waiting for a person, where the agent
+    // should escalate through submit_answer instead.
+    { "action": "skill", "resource": "*", "effect": "deny" },
+    { "action": "question", "resource": "*", "effect": "deny" },
+    { "action": "opencode_models", "resource": "*", "effect": "deny" },
+    { "action": "opencode_session_move", "resource": "*", "effect": "deny" },
+    { "action": "opencode_session_rename", "resource": "*", "effect": "deny" },
+    { "action": "opencode_read_mcp_resource", "resource": "*", "effect": "deny" }
   ],
   // TODO 7.1: For the codebase-search-only baseline, set "disabled": true on
   // every server except codebase-search and answer-gate, re-run the
@@ -59,10 +70,12 @@
       }
     }
   },
-  // TODO 2.2: Set onboarding-agent as the default agent, so OpenCode uses
-  // your prompt when a run doesn't pass --agent.
+  // The agent in .opencode/agents/onboarding-agent.md, also when a run
+  // doesn't pass --agent.
   // https://opencode.ai/v2/docs/agents
-  // TODO 6.1: Add the Langfuse plugin, @langfuse/opencode-observability-plugin@0.6.0,
-  // so every run is traced.
+  "default_agent": "onboarding-agent",
+  // Sends a trace of every run to Langfuse. It reads LANGFUSE_PUBLIC_KEY,
+  // LANGFUSE_SECRET_KEY and LANGFUSE_BASE_URL from the environment.
   // https://opencode.ai/v2/docs/plugins
+  "plugins": ["@langfuse/opencode-observability-plugin@0.6.0"]
 }
